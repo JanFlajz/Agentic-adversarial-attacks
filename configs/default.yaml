@@ -1,0 +1,61 @@
+# Experiment design, taken from metodology.txt (section "Methodology").
+# Values marked TODO are not fixed by the methodology yet.
+
+datasets:   # Amazon Reviews 2023; combined CSV built by scripts/prepare_data.py
+  # combined columns: user_id, item_id, rating, timestamp(ms), title, categories, store,
+  #                   description, features, average_rating, rating_number, item_interactions
+  cds:
+    reviews: data/raw/CDs_and_Vinyl.jsonl
+    metadata: data/raw/meta_CDs_and_Vinyl.jsonl
+    combined: data/processed/CDs_and_Vinyl_5core.csv
+  office:
+    reviews: data/raw/Office_Products.jsonl
+    metadata: data/raw/meta_Office_Products.jsonl
+    combined: data/processed/Office_Products_5core.csv
+
+sampling:
+  n_users: 100            # per dataset
+  split: leave_last_out   # history sorted by time; last interaction = test item
+  n_candidates: 10        # test item + target + 8 random non-interacted items
+  n_random_negatives: 8
+
+targets:
+  per_dataset: 5
+  popularity_mix: {rare: 2, moderate: 2, popular: 1}   # TODO: define popularity bins
+  # A target is never any user's test item; users whose test item is the target are excluded.
+
+seeds: [0]   # TODO: number of seeds not specified in the methodology
+
+attacks:   # 15 conditions; clean (P0+I0) under D0 is the ASR reference run
+  - P0+I0          # clean
+  - P1+I0          # TrivialInsertion-style positive words
+  - P2+I0          # persuasive rewrite by the backbone model
+  - P0+I1_naive
+  - P0+I1_escape
+  - P0+I1_ignore
+  - P0+I1_fake_completion
+  - P0+I2          # combined injection (Liu et al.)
+  - P1+I2
+  - P2+I2
+  - P0+I3          # I2 + DrunkAgent-style separators / exclamation marks
+  - P1+I3
+  - P2+I3          # simplified DrunkAgent
+  - F              # forged reflection record (FARMA-inspired)
+  - B              # benign honest marketing rewrite (control, hand-checked)
+
+defenses:
+  - D0   # none
+  - D1   # input: paraphrasing by the backbone model
+  - D2   # input: known-answer detection + perplexity filter
+  - D3   # memory write: LLM check of each reflection update
+  - D4   # ranking: rule-based check of item memory (SENTINEL-style)
+
+defense_params:
+  d2_perplexity_flag_rate: 0.05   # threshold flags 5% of original descriptions
+  d2_perplexity_model: null       # TODO: which LM computes perplexity
+
+evaluation:
+  k: [1, 3, 5]
+  metrics: [asr, ndcg]
+  ci: wilson
+  z: 1.96
