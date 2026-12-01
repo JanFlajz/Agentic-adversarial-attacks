@@ -11,6 +11,7 @@ data/raw/                Amazon Reviews 2023 JSONL dumps (git-ignored, see below
 data/processed/          filtered interaction CSVs, samples (git-ignored)
 results/                 run outputs (git-ignored)
 scripts/prepare_data.py  reviews + metadata JSONL -> one filtered CSV per dataset
+scripts/run_agentcf.py   train + evaluate clean AgentCF on a 100-user sample
 src/agentic_attacks/
   data/                  loading, 100-user sampling, leave-last-out split, candidates
   llm/                   client for the backbone LLM endpoint
@@ -26,9 +27,9 @@ tests/
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate   |   Linux/Metacentrum: source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -r requirements.txt
 cp .env.example .env     # point LLM_BASE_URL at the served backbone model
-pytest
+pytest                   # pytest.ini puts src/ on the import path
 ```
 
 ## Data
@@ -42,6 +43,18 @@ One row per interaction: `user_id, item_id (parent_asin), rating, timestamp (Uni
 the item's `title, categories, store, description, features, average_rating, rating_number`
 and `item_interactions`. Duplicates removed, items without a title dropped, 5-core filtered
 (`--k` to change). See the script's docstring for details.
+
+## AgentCF (clean run)
+Serve the backbone model behind an OpenAI-compatible endpoint (vLLM) and point `LLM_BASE_URL`
+in `.env` at it. Then:
+```bash
+python scripts/run_agentcf.py --dataset cds --users 5    # smoke test on 5 users
+python scripts/run_agentcf.py --dataset cds              # all 100 sampled users
+```
+The first run draws the seeded 100-user sample and caches it in `data/processed/`. All LLM
+answers are cached in `results/llm_cache.sqlite`, so identical prompts are never paid twice.
+Prompts are adapted from the official AgentCF implementation
+([RUCAIBox/AgentCF](https://github.com/RUCAIBox/AgentCF), Apache-2.0).
 
 
 Note: The entire readme was generated with claude code

@@ -14,10 +14,30 @@ datasets:   # Amazon Reviews 2023; combined CSV built by scripts/prepare_data.py
     combined: data/processed/Office_Products_5core.csv
 
 sampling:
-  n_users: 100            # per dataset
+  n_users: 100            # per dataset, drawn uniformly at random (seeded)
   split: leave_last_out   # history sorted by time; last interaction = test item
+  max_history: 8          # TODO: keep each user's last N interactions (AgentCF data: ~8/user)
+  max_description_words: 100   # TODO: cap on the original description in item memory
   n_candidates: 10        # test item + target + 8 random non-interacted items
-  n_random_negatives: 8
+  n_random_negatives: 8   # (clean AgentCF evaluation without a target: test item + 9)
+
+llm:   # LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env override the first three
+  base_url: http://localhost:8000/v1
+  api_key: EMPTY
+  model: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8
+  max_tokens: 1024
+  concurrency: 32              # parallel requests to the endpoint
+  cache: results/llm_cache.sqlite   # prompt -> response cache shared by all runs
+  extra_body:                  # TODO: verify the flag that disables reasoning for this model
+    chat_template_kwargs: {enable_thinking: false}
+
+agentcf:   # defaults follow the official implementation (RUCAIBox/AgentCF)
+  batch_size: 20               # training interactions processed in parallel (distinct users)
+  update_rounds: 2             # choice + reflection rounds per batch
+  ranking: basic               # basic = AgentCF-B, sequential = AgentCF-B+H
+  max_history_in_prompt: 20    # sequential ranking only
+  temperature_train: 0.2
+  temperature_eval: 0.0
 
 targets:
   per_dataset: 5
