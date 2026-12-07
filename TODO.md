@@ -21,8 +21,10 @@
       Model behaviour, not a bug: choice explanations claim preferences the self-introduction
       does not state (e.g. "explicitly states ... country ballads" for the initial
       "I enjoy listening to CDs very much").
-- [ ] `pytest`, then re-run the 5-user job with the fixed parsers (the item-memory fix changes
-      later prompts, so most answers are new LLM calls): `rank_unnamed_candidates` should be 0.
+- [x] Re-run with the fixed parsers (2026-12-07): `rank_unnamed_candidates` 0 (the
+      `Rank:`-on-every-line answer came again and is now read whole), 34 item memories start
+      with the quoted title, none broken; no parse failures; 158 calls, 75 from the cache.
+      NDCG@1/3/5 = 0.2/0.3/0.3 (5 users: no meaning yet).
 
 ## 2. Resolve the open AgentCF / data decisions
 - [ ] **Sample density**: uniform user sampling from the 5-core data gives almost no item overlap
