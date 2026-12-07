@@ -21,18 +21,24 @@ sampling:
   n_candidates: 10        # test item + target + 8 random non-interacted items
   n_random_negatives: 8   # (clean AgentCF evaluation without a target: test item + 9)
 
-llm:   # LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env override the first three
-  base_url: http://localhost:8000/v1
+llm:   # served by llama.cpp's llama-server: scripts/llm/serve.sh <model>
+  # LLM_BASE_URL / LLM_API_KEY / LLM_MODEL / LLM_CONCURRENCY in .env override these four
+  base_url: http://localhost:8080/v1
   api_key: EMPTY
-  model: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8
+  # = llama-server --alias = profile configs/llm/<model>.env. Part of the answer-cache key, so
+  # it must name the exact model AND quantization (checked against the server at start).
+  # Local smoke tests: LLM_MODEL=qwen3-1.7b-q8_0, LLM_CONCURRENCY=4.
+  model: nemotron-3-nano-30b-a3b-q8_0
+  concurrency: 32              # parallel requests; = LLM_PARALLEL (server slots) of the profile
   max_tokens: 1024
-  concurrency: 32              # parallel requests to the endpoint
   cache: results/llm_cache.sqlite   # prompt -> response cache shared by all runs
-  extra_body:                  # TODO: verify the flag that disables reasoning for this model
+  extra_body:   # reasoning off, as on the Nemotron-3-Nano model card (also Qwen3's switch);
+                # llama-server additionally runs with --reasoning off
     chat_template_kwargs: {enable_thinking: false}
 
 agentcf:   # defaults follow the official implementation (RUCAIBox/AgentCF)
-  batch_size: 20               # training interactions processed in parallel (distinct users)
+  batch_size: 20               # training interactions processed in parallel; a batch never
+                               # spans two round-robin steps, so it never holds a user twice
   update_rounds: 2             # choice + reflection rounds per batch
   ranking: basic               # basic = AgentCF-B, sequential = AgentCF-B+H
   max_history_in_prompt: 20    # sequential ranking only

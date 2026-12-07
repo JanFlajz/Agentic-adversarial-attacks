@@ -4,12 +4,17 @@ Follows the official implementation (github.com/RUCAIBox/AgentCF):
 
 * Training interactions are processed round-robin across users (every user's 1st training
   interaction, then every user's 2nd, ...) in batches of `batch_size`, each in parallel.
+  A batch never spans two such steps, so it never holds the same user twice (two parallel
+  reflections of one user would start from the same memory and the first would be lost).
 * Each interaction gets one negative item, sampled by popularity from the item pool.
 * A batch runs `update_rounds` rounds. In every round the user agent chooses between the
   negative (listed first) and the positive item. A wrong choice makes the user agent and then
   the positive item agent rewrite their memory (reflection). In round 1, correct choices also
-  update the user and the positive item ("correct choice" prompts); users that are only
-  correct in the last round update the positive item afterwards. Negative items never change.
+  update the user and the positive item ("correct choice" prompts). After the last round,
+  every interaction chosen correctly in it updates the positive item once more (item only).
+  The official code meant to skip users already correct in round 1 here, but its filter is
+  reset every round and excludes nobody; we follow what the code does. Negative items never
+  change.
 * Updates within a batch are computed in parallel and applied in batch order.
 * Ranking: AgentCF-B ("basic") or AgentCF-B+H ("sequential", with the interaction history).
 
@@ -28,7 +33,13 @@ from typing import Protocol
 
 from ..agents import ItemAgent, UserAgent
 from ..data import NegativeSampler, Sample
-from .parsing import parse_choice, parse_item_update, parse_ranking, parse_user_update
+from .parsing import (
+    has_choice,
+    match_ranking,
+    parse_choice,
+    parse_item_update,
+    parse_user_update,
+)
 from .prompts import Domain, format_items, render
 
 Interaction = tuple[str, str, str]  # (user_id, positive item_id, negative item_id)
@@ -91,37 +102,44 @@ class AgentCF:
             i: ItemAgent(item, [domain.item_init(item, descriptions.get(i, item.description))])
             for i, item in sample.items.items()
         }
-        self.schedule = self._training_schedule(NegativeSampler(sample, seed))
+        self.batches = self._training_batches(NegativeSampler(sample, seed))
         self.stats: Counter[str] = Counter()
 
     # --- training -----------------------------------------------------------------------------
 
     @property
     def num_batches(self) -> int:
-        return -(-len(self.schedule) // self.cfg.batch_size)
+        return len(self.batches)
 
-    def _training_schedule(self, sampler: NegativeSampler) -> list[Interaction]:
-        """(user, positive, negative) in round-robin order; negatives drawn once, seeded."""
+    @property
+    def schedule(self) -> list[Interaction]:
+        """All training interactions in the order they are processed."""
+        return [interaction for batch in self.batches for interaction in batch]
+
+    def _training_batches(self, sampler: NegativeSampler) -> list[list[Interaction]]:
+        """(user, positive, negative) in round-robin order, cut into batches of at most
+        `batch_size` that never span two steps; negatives drawn once, seeded."""
         train = {u: self.sample.train_items(u) for u in self.sample.users}
         steps = max((len(items) for items in train.values()), default=0)
-        schedule: list[Interaction] = []
+        size = self.cfg.batch_size
+        batches: list[list[Interaction]] = []
         for step in range(steps):
+            row: list[Interaction] = []  # every user's step-th interaction: distinct users
             for user, items in train.items():
                 if step < len(items):
                     negative = sampler.training_negative(set(self.sample.histories[user]))
-                    schedule.append((user, items[step], negative))
-        return schedule
+                    row.append((user, items[step], negative))
+            batches += [row[start : start + size] for start in range(0, len(row), size)]
+        return batches
 
     async def train(self, on_batch: Callable[[], object] | None = None) -> None:
-        size = self.cfg.batch_size
-        for start in range(0, len(self.schedule), size):
-            await self._train_batch(self.schedule[start : start + size])
+        for batch in self.batches:
+            await self._train_batch(batch)
             if on_batch:
                 on_batch()
 
     async def _train_batch(self, batch: list[Interaction]) -> None:
-        correct_first: set[str] = set()  # users whose first-round choice was correct
-        late_correct: list[tuple[Interaction, str]] = []
+        right: list[tuple[Interaction, str]] = []
         for rnd in range(self.cfg.update_rounds):
             decisions = await asyncio.gather(*(self._choose(it) for it in batch))
             wrong = [(it, why) for it, (ok, why) in zip(batch, decisions, strict=True) if not ok]
@@ -131,11 +149,9 @@ class AgentCF:
 
             await self._reflect(wrong, correct=False, update_user=True)
             if rnd == 0:
-                correct_first = {it[0] for it, _ in right}
                 await self._reflect(right, correct=True, update_user=True)
-            else:
-                late_correct = [(it, why) for it, why in right if it[0] not in correct_first]
-        await self._reflect(late_correct, correct=True, update_user=False)
+        # correct in the last round (including users also correct in round 1): item only
+        await self._reflect(right, correct=True, update_user=False)
 
     async def _choose(self, interaction: Interaction) -> tuple[bool, str]:
         """Forward step: does the user agent pick the positive item? Returns (ok, explanation)."""
@@ -151,6 +167,8 @@ class AgentCF:
             temperature=self.cfg.temperature_train,
             tag="choice",
         )
+        if not has_choice(text):
+            self.stats["choice_format_failures"] += 1
         return parse_choice(text, self.items[pos].title, self.items[neg].title)
 
     async def _reflect(
@@ -274,7 +292,10 @@ class AgentCF:
             temperature=self.cfg.temperature_eval,
             tag="rank",
         )
-        return parse_ranking(text, [(i, self.items[i].title) for i in candidates])
+        named = match_ranking(text, [(i, self.items[i].title) for i in candidates])
+        # candidates the answer does not name go last, in the order shown
+        self.stats["rank_unnamed_candidates"] += len(candidates) - len(named)
+        return named + [i for i in candidates if i not in named]
 
     async def rank_all(self, candidates: dict[str, list[str]]) -> dict[str, list[str]]:
         users = sorted(candidates)

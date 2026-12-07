@@ -11,7 +11,11 @@ pyproject.toml
 *.json.gz
 *.parquet
 logs/
+# llama.cpp binaries (scripts/llm/install_llama_cpp.sh)
+tools/
 *.log
+# PBS job output (scripts/metacentrum/agentcf_job.sh)
+agentcf.o*
 
 # --- Secrets / local config ---
 .env

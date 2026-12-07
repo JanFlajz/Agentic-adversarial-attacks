@@ -1,4 +1,4 @@
-"""Client for the backbone LLM (Nemotron-3-Nano, OpenAI-compatible endpoint on Metacentrum)."""
+"""Client for the backbone LLM (Nemotron-3-Nano GGUF behind llama.cpp's llama-server)."""
 
 from .client import LLMClient, ResponseCache
 

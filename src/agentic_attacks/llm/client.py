@@ -1,11 +1,15 @@
-"""Async client for the backbone LLM behind an OpenAI-compatible endpoint (vLLM on Metacentrum)."""
+"""Async client for the backbone LLM behind llama.cpp's OpenAI-compatible llama-server.
+
+Prompt formatting (the chat template embedded in the GGUF), tokenization and the separation of
+any reasoning text (into `reasoning_content`) are all done by llama-server; see
+scripts/llm/serve.sh. The client only reads `message.content`.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
-import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -13,7 +17,6 @@ from typing import Any
 from openai import AsyncOpenAI
 
 Messages = list[dict[str, str]]
-_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 class ResponseCache:
@@ -90,8 +93,21 @@ class LLMClient:
             trace_path=trace_path,
         )
 
+    async def check_model(self) -> None:
+        """Fail early unless the endpoint serves `self.model` (llama-server: its --alias).
+
+        Cached answers are keyed by the model name, so talking to a different model under
+        this name would mix two models' answers in the cache.
+        """
+        served = [model.id for model in (await self._client.models.list()).data]
+        if self.model not in served:
+            raise RuntimeError(
+                f"the endpoint serves {served}, but the config asks for {self.model!r}: start "
+                f"scripts/llm/serve.sh {self.model} or set LLM_MODEL in .env"
+            )
+
     async def chat(self, messages: Messages, *, temperature: float, tag: str = "") -> str:
-        """Return the assistant's reply (reasoning blocks removed). `tag` labels the trace."""
+        """Return the assistant's reply (`message.content`). `tag` labels the trace."""
         request = {
             "model": self.model,
             "messages": messages,
@@ -116,7 +132,7 @@ class LLMClient:
                     extra_body=self.extra_body or None,
                 )
             self.calls += 1
-            text = _THINK.sub("", response.choices[0].message.content or "").strip()
+            text = (response.choices[0].message.content or "").strip()
             if self._cache and text:  # never cache empty answers, retry them next time
                 self._cache.put(key, payload, text)
 

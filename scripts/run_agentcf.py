@@ -10,7 +10,8 @@ Outputs in results/agentcf_<dataset>_s<seed>[_u<users>]/:
     memories.json   every agent's memory history
     trace.jsonl     every LLM call (prompt and answer), for debugging
 
-Usage, from the repository root (LLM endpoint configured in .env / configs/default.yaml):
+Usage, from the repository root, with llama-server running (scripts/llm/serve.sh) and
+LLM_MODEL in .env / configs/default.yaml naming the model it serves:
     python scripts/run_agentcf.py --dataset cds --users 5      # cheap smoke test first
     python scripts/run_agentcf.py --dataset cds --seed 0       # all sampled users
 """
@@ -58,6 +59,7 @@ async def run(args: argparse.Namespace) -> None:
         cfg["llm"], cache_path=resolve(cfg["llm"]["cache"]), trace_path=trace
     )
     try:
+        await llm.check_model()
         model = AgentCF(
             sample, llm, DOMAINS[args.dataset], AgentCFConfig(**cfg["agentcf"]), seed=args.seed
         )

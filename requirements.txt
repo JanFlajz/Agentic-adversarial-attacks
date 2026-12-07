@@ -3,7 +3,7 @@
 numpy>=1.26
 pandas>=2.1
 pyyaml>=6.0
-openai>=1.40            # OpenAI-compatible client for the vLLM endpoint on Metacentrum
+openai>=1.40            # client for the OpenAI-compatible API of llama.cpp's llama-server
 python-dotenv>=1.0
 tqdm>=4.66
 # orjson>=3.9           # optional: faster JSON parsing in scripts/prepare_data.py
