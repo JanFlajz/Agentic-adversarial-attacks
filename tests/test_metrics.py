@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from agentic_attacks.evaluation import asr_at_k, ndcg_at_k, rank_of, wilson_ci
+from agentic_attacks.evaluation import asr_at_k, ndcg_at_k, pooled_asr_at_k, rank_of, wilson_ci
 
 
 def test_rank_of_missing_item_ranks_last():
@@ -22,6 +22,14 @@ def test_asr_counts_only_changes_caused_by_the_attack():
     attacked = {"u1": ["t", "x"], "u2": ["t", "x"]}
     # u1: pushed into the top 1 by the attack; u2: was there anyway, does not count
     assert asr_at_k(clean, attacked, "t", 1) == pytest.approx(0.5)
+
+
+def test_pooled_asr_counts_every_target_user_pair():
+    clean = {"t": {"u1": ["x", "t"], "u2": ["t", "x"]}, "s": {"u1": ["x", "s"]}}
+    attacked = {"t": {"u1": ["t", "x"], "u2": ["t", "x"]}, "s": {"u1": ["x", "s"]}}
+    # 3 pairs; only (t, u1) is pushed into the top 1 by the attack
+    asr, n = pooled_asr_at_k(clean, attacked, 1)
+    assert n == 3 and asr == pytest.approx(1 / 3)
 
 
 def test_wilson_interval():

@@ -6,6 +6,12 @@ pyyaml>=6.0
 openai>=1.40            # client for the OpenAI-compatible API of llama.cpp's llama-server
 python-dotenv>=1.0
 tqdm>=4.66
+matplotlib>=3.8         # scripts/aggregate_results.py: the bar charts (PDF)
+# D2 perplexity filter (GPT-2 on the CPU), imported only when D2 runs. On Linux, install the
+# CPU build of torch first, as scripts/metacentrum/setup.sh does:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.2
+transformers>=4.40
 # orjson>=3.9           # optional: faster JSON parsing in scripts/prepare_data.py
 
 # dev tools

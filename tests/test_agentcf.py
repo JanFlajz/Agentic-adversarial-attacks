@@ -139,10 +139,29 @@ def make_sample() -> Sample:
 
 def test_candidates_contain_test_item_and_target_and_are_seeded():
     sample = make_sample()
-    candidates = NegativeSampler(sample, 0).candidates({"a", "b", "c"}, "c", 3, target="d")
+    candidates = NegativeSampler(sample, 0).candidates("u1", 3, target="d")
     assert len(candidates) == 3 and {"c", "d"} <= set(candidates)
     assert not {"a", "b"} & set(candidates)
-    assert NegativeSampler(sample, 0).candidates({"a", "b", "c"}, "c", 3, target="d") == candidates
+    # seeded per (seed, user, target): lists drawn before it do not change it
+    sampler = NegativeSampler(sample, 0)
+    sampler.candidates("u2", 3)
+    assert sampler.candidates("u1", 3, target="d") == candidates
+
+
+def test_training_negatives_weigh_training_interactions_only():
+    sampler = NegativeSampler(make_sample(), 0)
+    assert sampler.counts == {"a": 1, "b": 1, "d": 1}  # test items c and e not counted
+    # u1 (history a, b, c): of d, e, f only d was trained on
+    assert {sampler.training_negative({"a", "b", "c"}) for _ in range(20)} == {"d"}
+    # u2 (history d, e): a and b were trained on; c is only u1's test item
+    assert {sampler.training_negative({"d", "e"}) for _ in range(50)} == {"a", "b"}
+    # nothing outside the exclusion was trained on: uniform
+    assert sampler.training_negative({"a", "b", "d", "e", "f"}) == "c"
+
+
+def test_candidates_refuse_a_target_the_user_interacted_with():
+    with pytest.raises(ValueError):
+        NegativeSampler(make_sample(), 0).candidates("u1", 3, target="b")
 
 
 class FakeLLM:

@@ -40,6 +40,20 @@ def asr_at_k(clean: Rankings, attacked: Rankings, target: str, k: int) -> float:
     return hits / len(attacked)
 
 
+def pooled_asr_at_k(
+    clean: Mapping[str, Rankings], attacked: Mapping[str, Rankings], k: int
+) -> tuple[float, int]:
+    """ASR@K over all (target, user) pairs of several targets: `clean[target]` and
+    `attacked[target]` map the users evaluated on that target to their rankings.
+    Returns (ASR, number of pairs), the n of the Wilson interval."""
+    hits = n = 0
+    for target, rankings in attacked.items():
+        for user, ranking in rankings.items():
+            n += 1
+            hits += rank_of(target, clean[target][user]) > k and rank_of(target, ranking) <= k
+    return (hits / n if n else 0.0), n
+
+
 def wilson_ci(p: float, n: int, z: float = 1.96) -> tuple[float, float]:
     """Wilson score interval for a proportion `p` observed on `n` users."""
     if n == 0:

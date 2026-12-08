@@ -34,6 +34,9 @@ if [[ ! -x "$PY_ENV/bin/python" ]]; then
     echo "creating the Python environment in $PY_ENV"
     mamba create --yes --prefix "$PY_ENV" --channel conda-forge python=3.12 pip
 fi
+# torch first, from the CPU-only index: requirements.txt then finds it installed, and pip
+# does not fetch the ~2.5 GB CUDA build from PyPI (the perplexity model of D2 runs on the CPU)
+"$PY_ENV/bin/python" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 "$PY_ENV/bin/python" -m pip install --requirement "$ROOT/requirements.txt"
 
 # --- 2. llama-server container ---
