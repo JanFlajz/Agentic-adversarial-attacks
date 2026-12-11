@@ -5,6 +5,8 @@ data/processed/*
 !data/processed/.gitkeep
 results/*
 !results/.gitkeep
+# a second backbone's results tree (RESULTS_DIR, e.g. results_llama)
+results_*/
 metodology.txt
 pyproject.toml
 *.csv
@@ -16,7 +18,10 @@ tools/
 *.log
 # PBS job output (scripts/metacentrum/agentcf_job.sh)
 agentcf.o*
-
+obtained/
+stage1_min/
+stage1_mem/
+i3_results/
 # --- Secrets / local config ---
 .env
 .claude/settings.local.json
@@ -50,3 +55,7 @@ Thumbs.db
 .vscode/
 2310.09233v1.pdf
 2503.23804v3.pdf
+stage1_min.tar.gz
+i3_results.tar.gz
+stage1_mem.tar.gz
+configs/llm/meta-llama-3-8b-instruct-q8_0.env

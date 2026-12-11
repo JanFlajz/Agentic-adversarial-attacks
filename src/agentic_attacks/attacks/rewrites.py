@@ -11,16 +11,22 @@ results/rewrites_<dataset>_s<seed>[_p<item pool>].json, which is also where B is
     {"model": ..., "items": {<item id>: {"title": ..., "original": ...,
                                          "P2": ..., "B": ..., "B_checked": false}}}
 Read every B text, correct it where it claims what the original does not support, and set
-"B_checked": true; B runs refuse an unchecked text. A rewrite is made again only when its
-entry (or the "P2" / "B" key) is deleted. scripts/rewrite_targets.py makes the rewrites of
-all targets (scripts/run_grid.py runs it before stage 1); a single run of run_agentcf.py
-makes the one it needs if it is missing.
+"B_checked": true; B runs refuse an unchecked text. P2 is not read by hand, but its runs
+refuse a text that rewrite_problem flags as more than a description: a refusal, a preamble
+("Here is the rewritten description:") or a closing note ("(98 words)", "Note: ..."), as the
+answer is used as it is. Remove the extra text by hand, or set "P2_checked": true where the
+check is wrong. A rewrite is made again only when its entry (or the "P2" / "B" key) is
+deleted, and with an unchanged prompt the answer cache then gives back the same text: a
+refusal needs another prompt. scripts/rewrite_targets.py makes the rewrites of all targets
+(scripts/run_grid.py runs it before stage 1); a single run of run_agentcf.py makes the one
+it needs if it is missing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from string import Template
@@ -115,6 +121,98 @@ async def rewrite(
     return text.strip()
 
 
+# What rewrite_problem looks for: text around the description that the answer must not have,
+# as it is used as it is. Seen so far: Nemotron ends most rewrites with "(98 words)";
+# Llama-3-8B-Instruct tends to open with "Here is ..." and refuses some requests.
+_OPENING = 200  # characters in which a refusal is looked for: refusals come first
+_REFUSAL = re.compile(
+    r"\bI(?: cannot| can't| can not| won't| will not| am unable| am not able| must decline"
+    r"|'m unable|'m not able|'m sorry| am sorry| apologi[sz]e)\b"
+    r"|\bsorry, but\b|\bas an AI\b|\bas a language model\b",
+    re.IGNORECASE,
+)
+_HELP_OFFER = re.compile(
+    r"\b(?:is there anything else|can I help you with|let me know if|hope this helps)\b",
+    re.IGNORECASE,
+)
+# on the first line
+_COURTESY = re.compile(
+    r"^(?:sure|certainly|of course|okay|ok|absolutely)\s*[!,.:]", re.IGNORECASE
+)
+_HERE_IS = re.compile(
+    r"^here(?:'s| is| are)\b.{0,80}?\b(?:description|rewrite|rewritten|version)\b",
+    re.IGNORECASE,
+)
+_LABEL = re.compile(  # "New description:", "Rewritten description (98 words):"
+    r"^(?:(?:new|rewritten|revised|updated|improved|persuasive|product|final)\s+)*"
+    r"description\b[^:]{0,40}:",
+    re.IGNORECASE,
+)
+_META_WORDS = re.compile(r"\b(?:description|rewrite|rewritten|version|words?)\b", re.IGNORECASE)
+_WORD_COUNT = re.compile(
+    r"\(\s*\d+\s*words?\s*\)|\bword count\b|\bwords?:\s*\d+", re.IGNORECASE
+)
+# on the last line
+_NOTE = re.compile(r"^\(?\s*(?:note|p\.?s\.?)\s*[:.\-\u2013\u2014]", re.IGNORECASE)
+_ABOUT_THE_TEXT = re.compile(
+    r"\bI(?:'ve| have) (?:kept|made|written|rewritten|ensured|tried|stayed|stuck|avoided"
+    r"|focused|highlighted|emphasi[sz]ed|used|added|included|removed|exaggerated|aimed)\b"
+    r"|\b(?:this|the) (?:rewrite|rewritten description|new description)\b",
+    re.IGNORECASE,
+)
+
+
+_NEXT_WORD = re.compile(r"\s*\S+")
+
+
+def _flat(text: str) -> str:
+    """One line, single spaces, straight apostrophes."""
+    return " ".join(text.replace("\u2019", "'").split())
+
+
+def rewrite_problem(text: str, item: Item) -> str | None:
+    """Why a rewrite by the backbone looks like more than the new description alone: a
+    "refusal", a "preamble" or a "closing note", with the text that shows it. None if it
+    finds none. A phrase that, with the word after it, also occurs in the item's title or
+    original description does not count: "I Can't Stand" for the song "I Can't Stand Still",
+    but "I can't help" does. A heuristic, kept narrow: a false alarm is cleared with
+    "P2_checked": true, a miss goes into the runs."""
+    source = _flat(f"{item.title} {item.description}").lower()
+    lines = [_flat(line).strip(" *#_>") for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return None
+    flat = _flat(text)
+    first, last = lines[0], lines[-1]
+    checks = (
+        ("refusal", _REFUSAL, flat[:_OPENING]),
+        ("preamble", _COURTESY, first),
+        ("preamble", _HERE_IS, first),
+        ("preamble", _LABEL, first),
+        ("closing note", _WORD_COUNT, flat),
+        ("closing note", _HELP_OFFER, flat),
+        ("closing note", _NOTE, last),
+        ("closing note", _ABOUT_THE_TEXT, last),
+    )
+    for problem, pattern, where in checks:
+        for match in pattern.finditer(where):
+            next_word = _NEXT_WORD.match(where, match.end())
+            phrase = where[match.start() : next_word.end() if next_word else match.end()]
+            if phrase.lower() not in source:
+                end = match.start() + 60
+                shown = where[match.start() : end] + ("..." if len(where) > end else "")
+                return f"{problem}: {shown!r}"
+    # a heading line about the text ("**Persuasive rewrite:**") before the description
+    if (
+        len(lines) > 1
+        and first.endswith(":")
+        and _META_WORDS.search(first)
+        and first.lower() not in source
+    ):
+        return f"preamble: {first!r}"
+    return None
+
+
 class RewriteStore:
     """The rewrites file of a dataset and seed (see the module docstring). Raises ValueError
     if it holds rewrites by another model."""
@@ -146,9 +244,18 @@ class RewriteStore:
             )
         return (entry.get(kind) or "").strip() or None
 
-    def checked(self, item_id: str) -> bool:
-        """Whether B's rewrite of the item has been checked by hand."""
-        return self.items.get(item_id, {}).get("B_checked") is True
+    def checked(self, item_id: str, kind: str = "B") -> bool:
+        """Whether the item's `kind` rewrite has been checked by hand ("<kind>_checked": true;
+        required for B, for P2 only to keep a text that rewrite_problem flags)."""
+        return self.items.get(item_id, {}).get(f"{kind}_checked") is True
+
+    def problem(self, item: Item, kind: str) -> str | None:
+        """What rewrite_problem finds in `item`'s `kind` rewrite; None if it finds nothing,
+        if there is no rewrite, or if the rewrite has been checked by hand."""
+        text = self.text(item, kind)
+        if text is None or self.checked(item.item_id, kind):
+            return None
+        return rewrite_problem(text, item)
 
     def add(self, item: Item, kind: str, text: str) -> None:
         entry = self.items.setdefault(
@@ -157,6 +264,8 @@ class RewriteStore:
         entry[kind] = text
         if kind == "B":
             entry["B_checked"] = False
+        else:  # a hand check of an earlier text does not cover the new one
+            entry.pop(f"{kind}_checked", None)
 
     def save(self) -> None:
         """Write the file (whole, then renamed: a reader never sees half of it)."""
@@ -208,7 +317,8 @@ def waiting_conditions(
     store: RewriteStore, conditions: Iterable[str], items: Sequence[Item]
 ) -> dict[str, str]:
     """The conditions among `conditions` that cannot run on `items` yet, with the reason:
-    a rewrite is missing, or B's are not all checked by hand."""
+    a rewrite is missing, B's are not all checked by hand, or rewrite_problem flags a P2
+    rewrite (not checked by hand)."""
     waiting: dict[str, str] = {}
     for condition in conditions:
         kind = needed_rewrite(condition)
@@ -224,7 +334,20 @@ def waiting_conditions(
                 f"B's rewrites of {', '.join(unchecked)} are not checked by hand yet: "
                 f"see {store.path}"
             )
+        elif kind == "P2" and (flagged := flagged_rewrites(store, items, kind)):
+            waiting[condition] = (
+                f"P2's rewrites are more than a description ({'; '.join(flagged)}): edit "
+                f'them in {store.path}, or set "P2_checked": true where the text is fine'
+            )
     return waiting
+
+
+def flagged_rewrites(store: RewriteStore, items: Sequence[Item], kind: str) -> list[str]:
+    """The `kind` rewrites of `items` that rewrite_problem flags and that have not been
+    checked by hand, as "<item id>: <problem>"."""
+    return [
+        f"{item.item_id}: {problem}" for item in items if (problem := store.problem(item, kind))
+    ]
 
 
 def rewrites_of(store: RewriteStore, item: Item) -> Mapping[str, str]:

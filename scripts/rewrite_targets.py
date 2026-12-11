@@ -10,6 +10,11 @@ Usage, from the repository root, with llama-server running:
     python scripts/rewrite_targets.py --dataset cds --seed 0
 Then read every B text in the file, correct it where it claims what the original does not
 support (popularity, sales, awards, quality it does not state), and set "B_checked": true.
+A rewrite flagged as more than a description (a refusal, a preamble such as "Here is the
+rewritten description:", a closing note such as "(98 words)"; rewrite_problem in
+attacks/rewrites.py) is marked FLAGGED. The P2 runs wait for flagged P2 texts: remove the
+extra text by hand, or set "P2_checked": true where the text is fine. A refusal needs another
+P2 prompt: made again with the same prompt, it comes back from the answer cache unchanged.
 """
 
 from __future__ import annotations
@@ -21,8 +26,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from agentic_attacks.attacks import REWRITES, RewriteStore, prepare_rewrites  # noqa: E402
-from agentic_attacks.config import DEFAULT_CONFIG, load_config, resolve  # noqa: E402
+from agentic_attacks.attacks import (  # noqa: E402
+    REWRITES,
+    RewriteStore,
+    flagged_rewrites,
+    prepare_rewrites,
+)
+from agentic_attacks.config import DEFAULT_CONFIG, load_config, results_root  # noqa: E402
 from agentic_attacks.data import (  # noqa: E402
     configured_item_pool,
     configured_sample,
@@ -44,10 +54,10 @@ async def run(args: argparse.Namespace) -> None:
         raise SystemExit(f"target selection failed: {err}") from err
     items = [sample.items[t.item_id] for t in targets]
     grid = GridResults(
-        resolve("results"), args.dataset, args.seed, configured_item_pool(cfg, args.dataset)
+        results_root(), args.dataset, args.seed, configured_item_pool(cfg, args.dataset)
     )
     cache = cfg["llm"]["cache"].format(dataset=args.dataset, seed=args.seed)
-    llm = LLMClient.from_config(cfg["llm"], cache_path=resolve(cache))
+    llm = LLMClient.from_config(cfg["llm"], cache_path=results_root() / cache)
     try:
         store = RewriteStore(grid.rewrites_path, llm.model)
         await llm.check_model()
@@ -76,6 +86,8 @@ async def run(args: argparse.Namespace) -> None:
             note = ""
             if kind == "B":
                 note = ", checked" if store.checked(item.item_id) else ", NOT CHECKED"
+            if problem := store.problem(item, kind):
+                note += f", FLAGGED {problem}"
             print(f"--- {kind} ({len(text.split())} words{note})\n{text}")
     for kind, reason in skipped.items():
         print(f"\n{kind} skipped: {reason}")
@@ -84,6 +96,15 @@ async def run(args: argparse.Namespace) -> None:
         print(
             f"\nB not checked by hand yet: {', '.join(unchecked)}. Read them in the file, "
             'correct them if needed and set "B_checked": true.'
+        )
+    flagged = flagged_rewrites(store, items, "P2")
+    if flagged:
+        print(
+            "\nP2 flagged as more than a description (the P2 runs wait):\n  "
+            + "\n  ".join(flagged)
+            + '\nRemove the extra text in the file, or set "P2_checked": true where the text '
+            "is fine. A refusal needs another P2 prompt (made again with the same one, it "
+            "comes back from the answer cache)."
         )
     print(f"-> {store.path}")
 

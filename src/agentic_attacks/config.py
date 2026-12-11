@@ -36,3 +36,11 @@ def resolve(path: str | Path) -> Path:
     """Resolve a path from the config relative to the repository root."""
     path = Path(path)
     return path if path.is_absolute() else ROOT / path
+
+
+def results_root() -> Path:
+    """The results directory: resolve("results") by default, or RESULTS_DIR (env) when set, so
+    a second backbone writes to its own tree (e.g. RESULTS_DIR=results_llama) instead of the
+    run directories, grid report and answer cache of the default model. Keep it a path under
+    the repository (the Metacentrum job copies it back by name)."""
+    return resolve(os.getenv("RESULTS_DIR") or "results")

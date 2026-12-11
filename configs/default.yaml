@@ -45,9 +45,10 @@ llm:   # served by llama.cpp's llama-server: scripts/llm/serve.sh <model>
   model: nemotron-3-nano-30b-a3b-q8_0
   concurrency: 32              # parallel requests; = LLM_PARALLEL (server slots) of the profile
   max_tokens: 1024
-  # prompt -> response cache, one per dataset and seed: shared by all runs of the two, and
-  # jobs of other datasets or seeds can run at the same time without touching it
-  cache: results/llm_cache_{dataset}_s{seed}.sqlite
+  # prompt -> response cache, one per dataset and seed, under the results dir (so a second
+  # backbone with its own RESULTS_DIR keeps a separate cache): shared by all runs of the two,
+  # and jobs of other datasets or seeds can run at the same time without touching it
+  cache: llm_cache_{dataset}_s{seed}.sqlite
   extra_body:   # reasoning off, as on the Nemotron-3-Nano model card (also Qwen3's switch);
                 # llama-server additionally runs with --reasoning off
     chat_template_kwargs: {enable_thinking: false}

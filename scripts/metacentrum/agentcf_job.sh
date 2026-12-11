@@ -22,6 +22,10 @@
 #   qsub -v MODEL=qwen3-1.7b-q8_0 \
 #        -l select=1:ncpus=4:ngpus=1:gpu_mem=8gb:mem=16gb:scratch_local=10gb \
 #        scripts/metacentrum/agentcf_job.sh                    # Qwen smoke test, any small GPU
+#   qsub -v GRID=1,DATASET=cds,MODEL=meta-llama-3-8b-instruct-q8_0,RESULTS_DIR=results_llama \
+#        -l walltime=24:00:00 scripts/metacentrum/agentcf_job.sh
+#        # DrunkAgent's own backbone, in its own results tree so it does not touch the Nemotron
+#        # runs; aggregate it locally with RESULTS_DIR=results_llama too
 # Variables (qsub -v NAME=value,...): MODEL (a profile in configs/llm/, default
 # nemotron-3-nano-30b-a3b-q8_0), DATASET (cds), SEED (0), USERS (5; 0 = all sampled users),
 # DEFENSE (D0 ... D4, default D0), ATTACK (a condition of configs/default.yaml `attacks`,
@@ -29,8 +33,10 @@
 # GRID (1 = run_grid.py instead; USERS, DEFENSE, ATTACK, TARGET are then not used), RUNS
 # (GRID: runs at once on the one server, default 4), GRID_ARGS (GRID: more options of
 # run_grid.py, e.g. "--stage1-only"), WALLTIME (HH:MM:SS, default: the job's walltime as
-# qstat reports it), MARGIN (minutes, default 20; see below), REPO (default: the directory
-# qsub ran in), LLAMA_CPP_TAG, PY_ENV, LLAMA_SIF, LLAMA_CACHE.
+# qstat reports it), MARGIN (minutes, default 20; see below), RESULTS_DIR (default results; a
+# model's own tree, e.g. results_llama, so a second backbone does not share run directories,
+# the grid report or the answer cache), REPO (default: the directory qsub ran in),
+# LLAMA_CPP_TAG, PY_ENV, LLAMA_SIF, LLAMA_CACHE.
 # An attacked run's ASR needs the clean D0 run of the same DATASET, SEED and USERS in
 # results/ first (run_grid.py runs it first).
 #
@@ -81,6 +87,8 @@ TARGET="${TARGET:-}"
 GRID="${GRID:-}"
 RUNS="${RUNS:-4}"
 GRID_ARGS="${GRID_ARGS:-}"
+RESULTS_DIR="${RESULTS_DIR:-results}"   # a second backbone writes to its own tree, e.g.
+                                        # results_llama; a relative path inside the repository
 TAG="${LLAMA_CPP_TAG:-b13043}"   # same pin as setup.sh
 PY="${PY_ENV:-$REPO/.venv}/bin/python"
 SIF="${LLAMA_SIF:-$REPO/tools/llama.cpp/llama-server-cuda-$TAG.sif}"
@@ -96,18 +104,19 @@ done
 # the dataset's CSV (configs/default.yaml), or a user sample already drawn from it
 CSV="$("$PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["datasets"][sys.argv[2]]["combined"])' \
     "$REPO/configs/default.yaml" "$DATASET")"
-# the answer cache of DATASET and SEED, relative to the repository root
-CACHE="$("$PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["llm"]["cache"].format(dataset=sys.argv[2], seed=sys.argv[3]))' \
+# the answer cache of DATASET and SEED (a bare file name in configs/default.yaml), under the
+# results tree, relative to the repository root
+CACHE="$RESULTS_DIR/$("$PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["llm"]["cache"].format(dataset=sys.argv[2], seed=sys.argv[3]))' \
     "$REPO/configs/default.yaml" "$DATASET" "$SEED")"
-[[ "$CACHE" == results/* ]] \
-    || { echo "llm.cache ($CACHE) must be in results/: only results/ is copied back" >&2; exit 1; }
+[[ "$RESULTS_DIR" != /* && "$RESULTS_DIR" != *..* ]] \
+    || { echo "RESULTS_DIR ($RESULTS_DIR) must be a relative path inside the repository" >&2; exit 1; }
 if [[ ! -f "$REPO/$CSV" ]] && ! compgen -G "$REPO/${CSV%.csv}_sample_s${SEED}_*" >/dev/null; then
     echo "missing $CSV: copy it to $REPO/$(dirname "$CSV")/" >&2
     exit 1
 fi
 # the job writes the results and a newly drawn user sample there (scp from Windows may
 # create read-only directories)
-for dir in "$REPO/results" "$REPO/$(dirname "$CSV")"; do
+for dir in "$REPO/$RESULTS_DIR" "$REPO/$(dirname "$CSV")"; do
     mkdir -p "$dir"
     [[ -w "$dir" ]] || { echo "cannot write to $dir: chmod -R u+w $REPO" >&2; exit 1; }
 done
@@ -157,7 +166,7 @@ nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv
 
 # --- working copy in scratch ---
 WORK="$SCRATCHDIR/repo"
-mkdir -p "$WORK/results/logs"
+mkdir -p "$WORK/$RESULTS_DIR/logs"
 cp -r "$REPO/src" "$REPO/scripts" "$REPO/configs" "$WORK/"
 ln -s "$REPO/data" "$WORK/data"
 if [[ -f "$REPO/$CACHE" ]]; then
@@ -166,39 +175,39 @@ if [[ -f "$REPO/$CACHE" ]]; then
 fi
 # the runs of DATASET and SEED so far, only what attacked runs and the grid read (traces,
 # rankings and memories stay in the repository; copying back leaves them as they are)
-for run in "$REPO/results/agentcf_${DATASET}_s${SEED}" "$REPO/results/agentcf_${DATASET}_s${SEED}_"*; do
+for run in "$REPO/$RESULTS_DIR/agentcf_${DATASET}_s${SEED}" "$REPO/$RESULTS_DIR/agentcf_${DATASET}_s${SEED}_"*; do
     [[ -d "$run" ]] || continue
-    mkdir -p "$WORK/results/$(basename "$run")"
+    mkdir -p "$WORK/$RESULTS_DIR/$(basename "$run")"
     for file in metrics.json targets.json; do
         if [[ -f "$run/$file" ]]; then
-            cp "$run/$file" "$WORK/results/$(basename "$run")/"
+            cp "$run/$file" "$WORK/$RESULTS_DIR/$(basename "$run")/"
         fi
     done
 done
 # the targets' P2 / B rewrites (B checked by hand); a copy as it came in, see finish()
 mkdir -p "$SCRATCHDIR/rewrites_in"
-for file in "$REPO/results/rewrites_${DATASET}_s${SEED}.json" \
-            "$REPO/results/rewrites_${DATASET}_s${SEED}_"*.json; do
+for file in "$REPO/$RESULTS_DIR/rewrites_${DATASET}_s${SEED}.json" \
+            "$REPO/$RESULTS_DIR/rewrites_${DATASET}_s${SEED}_"*.json; do
     if [[ -f "$file" ]]; then
-        cp "$file" "$WORK/results/"
+        cp "$file" "$WORK/$RESULTS_DIR/"
         cp "$file" "$SCRATCHDIR/rewrites_in/"
     fi
 done
 
-copy_back() {   # results/ of the working copy into the repository
-    mkdir -p "$REPO/results" || return 1
+copy_back() {   # the working copy's results tree into the repository
+    mkdir -p "$REPO/$RESULTS_DIR" || return 1
     if ! command -v rsync >/dev/null; then
         echo "warning: no rsync here: cp overwrites the files in place" >&2
-        cp -r "$WORK/results/." "$REPO/results/"
+        cp -r "$WORK/$RESULTS_DIR/." "$REPO/$RESULTS_DIR/"
         return
     fi
     # rsync writes each file under a temporary name and renames it when it is complete, so no
     # file in the repository is ever half-written (the answer cache, a metrics.json).
     # metrics.json, which marks a run complete, goes last: an interrupted copy never leaves a
     # run that looks complete without its targets.json.
-    rsync -rt --exclude metrics.json "$WORK/results/" "$REPO/results/" \
+    rsync -rt --exclude metrics.json "$WORK/$RESULTS_DIR/" "$REPO/$RESULTS_DIR/" \
         && rsync -rt --include '*/' --include metrics.json --exclude '*' \
-            "$WORK/results/" "$REPO/results/"
+            "$WORK/$RESULTS_DIR/" "$REPO/$RESULTS_DIR/"
 }
 
 SERVER_PID=""
@@ -231,12 +240,12 @@ finish() {
     # repository while the job ran are kept
     for file in "$SCRATCHDIR"/rewrites_in/*.json; do
         [[ -f "$file" ]] || continue
-        if cmp -s "$file" "$WORK/results/$(basename "$file")"; then
-            rm -f "$WORK/results/$(basename "$file")"
+        if cmp -s "$file" "$WORK/$RESULTS_DIR/$(basename "$file")"; then
+            rm -f "$WORK/$RESULTS_DIR/$(basename "$file")"
         fi
     done
     if copy_back; then
-        echo "results copied to $REPO/results"
+        echo "results copied to $REPO/$RESULTS_DIR"
         clean_scratch
     else
         echo "copying the results back failed: they stay in $SCRATCHDIR on $(hostname)" >&2
@@ -268,12 +277,12 @@ exec singularity exec --nv --pwd /app --bind "$LLAMA_CACHE:/mnt" "$SIF" /app/lla
 EOF
 chmod +x "$SCRATCHDIR/llama-server"
 
-LOG="$WORK/results/logs/llama-server_${MODEL}_$JOB.log"
+LOG="$WORK/$RESULTS_DIR/logs/llama-server_${MODEL}_$JOB.log"
 LLAMA_SERVER="$SCRATCHDIR/llama-server" LLM_PORT="$PORT" \
     LLM_EXTRA_ARGS="--threads $THREADS ${LLM_EXTRA_ARGS:-}" \
     bash "$WORK/scripts/llm/serve.sh" "$MODEL" > "$LOG" 2>&1 &
 SERVER_PID=$!
-echo "llama-server pid $SERVER_PID on port $PORT, log: results/logs/$(basename "$LOG")"
+echo "llama-server pid $SERVER_PID on port $PORT, log: $RESULTS_DIR/logs/$(basename "$LOG")"
 READY_TIMEOUT=3600   # a first job downloads the GGUF; never past the time budget
 if ((DEADLINE)) && (($(seconds_left) < READY_TIMEOUT)); then
     READY_TIMEOUT="$(seconds_left)"
@@ -287,6 +296,7 @@ grep -iE "offloaded|CUDA[0-9]* model buffer|KV buffer" "$LOG" || true
 # --- AgentCF ---
 cd "$WORK"
 export LLM_MODEL="$MODEL" LLM_BASE_URL="$BASE_URL" LLM_CONCURRENCY="$PARALLEL"
+export RESULTS_DIR   # run_agentcf.py / run_grid.py write to this tree (config.results_root())
 export TQDM_MININTERVAL=60   # one progress line a minute in the job output (grid: run logs)
 if [[ -n "$GRID" ]]; then
     # shellcheck disable=SC2206  # GRID_ARGS: several options

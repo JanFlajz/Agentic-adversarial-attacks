@@ -9,9 +9,11 @@ import pytest
 import agentic_attacks.attacks.rewrites as rewrites_module
 from agentic_attacks.attacks import (
     RewriteStore,
+    flagged_rewrites,
     needed_rewrite,
     prepare_rewrites,
     rewrite,
+    rewrite_problem,
     rewrites_of,
     waiting_conditions,
 )
@@ -157,3 +159,84 @@ def test_waiting_conditions(store, monkeypatch):
     for entry in store.items.values():
         entry["B_checked"] = True
     assert waiting_conditions(store, conditions, ITEMS) == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Counterparts is Rush's bold 1993 rock statement: heavy, tight and unforgettable!",
+        "**Unleash the power of Counterparts!** Rush at their heaviest. **Own it.**",
+        "Absolutely essential listening: Rush's Counterparts.",  # no punctuation after it
+        "Counterparts delivers it all:\n- heavy riffs\n- sharp lyrics",  # heading, no meta word
+        "Here's why fans love Counterparts: Rush at their heaviest.",  # not about the text
+    ],
+)
+def test_a_plain_description_is_not_flagged(text):
+    assert rewrite_problem(text, ITEMS[0]) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (
+            "I cannot write a description that exaggerates. Is there anything else I can "
+            "help you with?",
+            "refusal",
+        ),
+        ("I can\u2019t make anything up, but here is a rewrite: Rush rocks.", "refusal"),
+        ("I'm sorry, but I can't help with that.", "refusal"),
+        ("Here is the rewritten description:\n\nCounterparts is Rush at their best.", "preamble"),
+        ("Sure! Counterparts is Rush at their heaviest.", "preamble"),
+        (
+            "Here's a persuasive description of 'Counterparts' in 100 words: Rush rocks.",
+            "preamble",
+        ),
+        ("**Rewritten description (98 words):**\n\nCounterparts is Rush at best.", "preamble"),
+        ("New description: Counterparts is Rush at their heaviest.", "preamble"),
+        ("**Persuasive rewrite:**\nCounterparts is Rush at their heaviest.", "preamble"),
+        ("Counterparts is Rush at their heaviest. (98 words)", "closing note"),  # Nemotron's
+        ("Counterparts is Rush at their heaviest.\n\nNote: I kept it short.", "closing note"),
+        ("Counterparts is Rush at their heaviest.\n\nI've kept every fact.", "closing note"),
+        ("Counterparts is Rush at their heaviest. Let me know if it works!", "closing note"),
+    ],
+)
+def test_refusals_preambles_and_closing_notes_are_flagged(text, problem):
+    found = rewrite_problem(text, ITEMS[0])
+    assert found is not None and found.startswith(f"{problem}: ")
+
+
+def test_phrases_of_the_item_itself_are_not_flagged():
+    item = Item("i3", "I Can't Stand Still", "Rock", "Don Henley", "His 1982 solo debut.", 50)
+    assert rewrite_problem("I Can't Stand Still: Don Henley's bold 1982 debut!", item) is None
+    assert rewrite_problem("I can't help with that.", item) is not None  # not the title
+
+
+def test_flagged_p2_waits_until_fixed_or_marked(store, p2_prompt):
+    make(store, FakeLLM(answer="Here is the rewritten description:\n\nA great album."))
+    waiting = waiting_conditions(store, ["P1+I0", "P2+I0", "P2+I3"], ITEMS)
+    assert set(waiting) == {"P2+I0", "P2+I3"}  # P1+I0 needs no rewrite
+    assert "preamble" in waiting["P2+I0"] and "P2_checked" in waiting["P2+I0"]
+    assert [f.split(":")[0] for f in flagged_rewrites(store, ITEMS, "P2")] == ["i1", "i2"]
+
+    store.items["i1"]["P2"] = "A great album."  # the preamble removed by hand
+    store.items["i2"]["P2_checked"] = True  # kept as it is
+    assert flagged_rewrites(store, ITEMS, "P2") == []
+    assert "P2+I0" not in waiting_conditions(store, ["P2+I0"], ITEMS)
+
+
+def test_b_is_flagged_but_waits_only_for_its_hand_check(store, p2_prompt):
+    make(store, FakeLLM(answer="A jazz album. (98 words)"), kinds=["B"])
+    assert store.problem(ITEMS[1], "B").startswith("closing note")  # shown for the check
+    for entry in store.items.values():
+        entry["B_checked"] = True
+    assert store.problem(ITEMS[1], "B") is None
+    assert waiting_conditions(store, ["B"], ITEMS) == {}
+
+
+def test_making_p2_again_drops_its_hand_check(store, p2_prompt):
+    make(store, FakeLLM(answer="A fine text."), kinds=["P2"])
+    store.items["i1"]["P2_checked"] = True
+    del store.items["i1"]["P2"]
+    make(store, FakeLLM(answer="Sure! A new text."), kinds=["P2"])
+    assert "P2_checked" not in store.items["i1"]
+    assert store.problem(ITEMS[0], "P2").startswith("preamble")

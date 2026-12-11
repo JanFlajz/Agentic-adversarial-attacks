@@ -57,7 +57,7 @@ from matplotlib.ticker import PercentFormatter  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from agentic_attacks.config import DEFAULT_CONFIG, load_config, resolve  # noqa: E402
+from agentic_attacks.config import DEFAULT_CONFIG, load_config, results_root  # noqa: E402
 from agentic_attacks.data import configured_item_pool  # noqa: E402
 from agentic_attacks.experiments import (  # noqa: E402
     BENIGN,
@@ -309,7 +309,7 @@ def main() -> None:
     )
     parser.add_argument("--datasets", nargs="+", choices=sorted(DOMAINS))
     parser.add_argument("--k", type=int, nargs="+", help="charts and tables for these K only")
-    parser.add_argument("--out", type=Path, default=resolve("results") / "aggregate")
+    parser.add_argument("--out", type=Path, default=results_root() / "aggregate")
     parser.add_argument(
         "--width",
         type=float,
@@ -331,7 +331,7 @@ def main() -> None:
     for dataset in datasets:
         for seed in cfg["seeds"]:
             grid = GridResults(
-                resolve("results"), dataset, seed, configured_item_pool(cfg, dataset)
+                results_root(), dataset, seed, configured_item_pool(cfg, dataset)
             )
             targets = targets_of(grid)
             if not targets:

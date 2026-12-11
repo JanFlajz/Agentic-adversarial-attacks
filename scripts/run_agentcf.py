@@ -14,7 +14,8 @@ P2+I3) before training and ranks only that target. Its ASR@K is computed against
 run without defense (D0) of the same dataset, seed and users, which must exist already.
 P2 and B use the backbone's rewrite of the target from
 results/rewrites_<dataset>_s<seed>[_p<item pool>].json (made now if it is missing; see
-agentic_attacks/attacks/rewrites.py); a B run needs its rewrite checked by hand first.
+agentic_attacks/attacks/rewrites.py); a B run needs its rewrite checked by hand first, a P2
+run one without a refusal, preamble or closing note (or marked "P2_checked": true).
 
 The sample is dense when configs/default.yaml sets sampling.item_pool for the dataset
 (see agentic_attacks/data/sample.py), sparse otherwise.
@@ -65,7 +66,7 @@ from agentic_attacks.attacks import (  # noqa: E402
     rewrite_prompt_template,
     rewrites_of,
 )
-from agentic_attacks.config import DEFAULT_CONFIG, load_config, resolve  # noqa: E402
+from agentic_attacks.config import DEFAULT_CONFIG, load_config, results_root  # noqa: E402
 from agentic_attacks.data import (  # noqa: E402
     Item,
     NegativeSampler,
@@ -122,20 +123,20 @@ async def run(args: argparse.Namespace) -> None:
                 raise SystemExit(f"--attack {args.attack}: {err}") from err
 
     name = run_name(args.dataset, args.seed, item_pool, args.users, args.defense, attack)
-    out = resolve("results") / name
+    out = results_root() / name
     out.mkdir(parents=True, exist_ok=True)
     (out / COMPLETE).unlink(missing_ok=True)  # written last: the run is complete again then
     trace = out / "trace.jsonl"
     trace.unlink(missing_ok=True)
     cache = cfg["llm"]["cache"].format(dataset=args.dataset, seed=args.seed)
-    llm = LLMClient.from_config(cfg["llm"], cache_path=resolve(cache), trace_path=trace)
+    llm = LLMClient.from_config(cfg["llm"], cache_path=results_root() / cache, trace_path=trace)
     try:
         await llm.check_model()
         if attack:
             condition, target_id = attack
             item = sample.items[target_id]
             if kind:
-                grid = GridResults(resolve("results"), args.dataset, args.seed, item_pool)
+                grid = GridResults(results_root(), args.dataset, args.seed, item_pool)
                 rewrites = await target_rewrite(cfg, llm, grid.rewrites_path, item, kind, domain)
                 descriptions[target_id] = describe(condition, item, domain, args.seed, rewrites)
             print(f"attack {condition} on {target_id}, description:")
@@ -198,7 +199,7 @@ async def run(args: argparse.Namespace) -> None:
     }
     if attack:
         condition, target_id = attack
-        clean_run = resolve("results") / run_name(args.dataset, args.seed, item_pool, args.users)
+        clean_run = results_root() / run_name(args.dataset, args.seed, item_pool, args.users)
         report["attack"] = {
             "condition": condition,
             "target": target_id,
@@ -264,7 +265,8 @@ async def target_rewrite(
 ) -> Mapping[str, str]:
     """`item`'s `kind` ("P2" / "B") rewrite from the rewrites file `path`, made now if the
     file has none yet (scripts/run_grid.py makes those of all targets first). Exits if B's
-    rewrite has not been checked by hand."""
+    rewrite has not been checked by hand, or if P2's is flagged as more than a description
+    (rewrite_problem: a refusal, preamble or closing note) and not checked by hand."""
     try:
         store = RewriteStore(path, llm.model)
         await prepare_rewrites(
@@ -282,6 +284,11 @@ async def target_rewrite(
         raise SystemExit(
             f"B's rewrite of {item.item_id} is not checked by hand yet: read it in {path}, "
             'correct it if needed, set "B_checked": true and run again'
+        )
+    if kind == "P2" and (problem := store.problem(item, "P2")):
+        raise SystemExit(
+            f"P2's rewrite of {item.item_id} is more than a description ({problem}): edit it "
+            f'in {path}, or set "P2_checked": true if the text is fine, and run again'
         )
     return rewrites_of(store, item)
 

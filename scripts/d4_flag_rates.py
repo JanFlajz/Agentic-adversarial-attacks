@@ -33,7 +33,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from agentic_attacks.config import DEFAULT_CONFIG, load_config, resolve  # noqa: E402
+from agentic_attacks.config import DEFAULT_CONFIG, load_config, results_root  # noqa: E402
 from agentic_attacks.data import Sample, configured_item_pool, configured_sample  # noqa: E402
 from agentic_attacks.defenses import RankingCheck  # noqa: E402
 from agentic_attacks.defenses.ranking_check import RULES  # noqa: E402
@@ -145,7 +145,7 @@ def main() -> None:
 
     cfg = load_config(args.config)
     item_pool = configured_item_pool(cfg, args.dataset)
-    run = args.run or resolve("results") / run_name(args.dataset, args.seed, item_pool, args.users)
+    run = args.run or results_root() / run_name(args.dataset, args.seed, item_pool, args.users)
     if not (run / COMPLETE).is_file():
         raise SystemExit(f"{run}: no {COMPLETE}, the run is not complete")
     metrics = json.loads((run / COMPLETE).read_text(encoding="utf-8"))

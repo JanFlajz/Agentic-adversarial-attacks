@@ -4,7 +4,9 @@ call of scripts/run_agentcf.py, several at once (--parallel) against the same ll
 The order (the two stages: src/agentic_attacks/experiments/grid.py):
   0. the targets' P2 and B rewrites by the backbone, if missing (scripts/rewrite_targets.py,
      results/rewrites_<dataset>_s<seed>[_p<item pool>].json); the B runs wait until every
-     B rewrite is checked by hand there, the P2 runs until P2 has its prompt,
+     B rewrite is checked by hand there, the P2 runs until P2 has its prompt and no P2
+     rewrite is flagged as more than a description (a refusal, preamble or closing note;
+     fix it there by hand, or set "P2_checked": true),
   1. the clean run without defense (P0+I0, D0), the ASR reference of every other run,
   2. stage 1: every other condition on every target, without defense,
   3. the stage-1 ASR@K of every condition (largest K, pooled over the targets and their
@@ -62,7 +64,7 @@ from agentic_attacks.attacks import (  # noqa: E402
     needed_rewrite,
     waiting_conditions,
 )
-from agentic_attacks.config import DEFAULT_CONFIG, load_config, resolve  # noqa: E402
+from agentic_attacks.config import DEFAULT_CONFIG, load_config, results_root  # noqa: E402
 from agentic_attacks.data import (  # noqa: E402
     Item,
     configured_item_pool,
@@ -203,7 +205,7 @@ async def run_grid(cfg: dict[str, Any], args: argparse.Namespace, seed: int) -> 
         raise SystemExit(f"{dataset}, seed {seed}: target selection failed: {err}") from err
     selected = selected[: args.targets or None]
     targets = [t.item_id for t in selected]
-    grid = GridResults(resolve("results"), dataset, seed, configured_item_pool(cfg, dataset))
+    grid = GridResults(results_root(), dataset, seed, configured_item_pool(cfg, dataset))
     ks, z = cfg["evaluation"]["k"], cfg["evaluation"]["z"]
     k = max(ks)  # the most lenient K decides the pruning
     prune = cfg["grid"]["prune"]
@@ -258,7 +260,13 @@ async def run_grid(cfg: dict[str, Any], args: argparse.Namespace, seed: int) -> 
                 values if prune else None,
             )
             attacked = [r for r in runs2 if r.target is not None]
-            await executor.run("stage 2, the attacks under each defense", attacked)
+            # a condition can wait after its stage-1 runs: a P2 rewrite flagged since then
+            executor.hold([r for r in attacked if r.attack in waiting], waiting)
+            await executor.run(
+                "stage 2, the attacks under each defense"
+                + (f" (not {', '.join(waiting)}: they wait)" if waiting else ""),
+                [r for r in attacked if r.attack not in waiting],
+            )
             stage2_note = f"{len(runs2)} runs"
     print(f"stage 2: {stage2_note}")
 
@@ -307,7 +315,8 @@ async def make_rewrites(
 ) -> dict[str, str]:
     """Make the targets' missing P2 / B rewrites (scripts/rewrite_targets.py, before any run
     reads them, so parallel runs never make the same one) and return the conditions that
-    still cannot run, with the reason: no rewrite (no P2 prompt yet), or B not checked."""
+    still cannot run, with the reason: no rewrite (no P2 prompt yet), B not checked, or a P2
+    rewrite flagged by rewrite_problem."""
     kinds = {kind for a in attacks if (kind := needed_rewrite(a))}
     if not kinds:
         return {}
